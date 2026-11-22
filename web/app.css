@@ -765,6 +765,8 @@ img.hl-ai, .math.hl-ai { outline-color: var(--hl-ai-line); }
 
 .card {
   position: absolute;
+  /* Without an explicit top, a card starts below whatever precedes it (the detached block). */
+  top: 0;
   left: 0;
   width: var(--margin-w);
   background: var(--paper);
@@ -790,6 +792,14 @@ body.has-active .hl:not(.on) { opacity: 0.4; }
 .card.resolved:not(.on) { opacity: 0.62; padding: 9px 14px; }
 .card.resolved:not(.on) .msg:not(:last-child), .card.resolved:not(.on) .card-quote { display: none; }
 .card.question { border-left: 3px solid var(--hl-q-line); }
+/* Folded: another comment on the same passage is shown in full; this one is a header and one line. */
+.card-snippet { display: none; }
+.card-count { color: var(--muted); font-size: 12px; }
+.card.mini:not(.on) { padding: 7px 12px; }
+.card.mini:not(.on) .card-head .avatar { width: 20px; height: 20px; font-size: 10px; }
+.card.mini:not(.on) .card-snippet { display: block; margin-top: 3px; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.mini:not(.on) > :not(.card-head):not(.card-snippet) { display: none; }
+.card.off { visibility: hidden; pointer-events: none; }
 .card.draft { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
 .card.leaving { opacity: 0; translate: 10px 0; }
 .card-head { display: flex; align-items: center; gap: 9px; }

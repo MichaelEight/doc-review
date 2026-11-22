@@ -9,9 +9,10 @@ import { diffLines, diffWords, acceptHunk, revertHunk, splitLines } from "./diff
 import { shortcut, command } from "./format.js";
 import { COMMANDS, ACTION_LABEL, findCommand, parseCommand } from "./commands.js";
 import { renderPdf, pageAt, toPdf, rangeRects, paintMarks, marksAt } from "./pdfview.js";
-import { matchInSource, pointInSource } from "./pdfmatch.js";
+import { matchInSource, pointInSource, mainCluster } from "./pdfmatch.js";
 import { BRIEF_PRESETS, briefLabel } from "./briefs.js";
 import { commentOrder, jumpTarget } from "./commentnav.js";
+import { groupCards, placeCards, activeTop } from "./cardlayout.js";
 
 // ---------- basics ----------
 
@@ -1492,7 +1493,10 @@ function cardEl(t) {
     "data-id": t.id,
     onclick: () => setActive(t.id, true),
   },
-    h("div", { class: "card-head" }, avatar(first.author), h("div", { class: "who" }, h("b", {}, who(first)), h("time", {}, rel(first.at))), actions),
+    h("div", { class: "card-head" }, avatar(first.author), h("div", { class: "who" }, h("b", {}, who(first)), h("time", {}, rel(first.at)),
+      t.messages.length > 1 ? h("span", { class: "card-count" }, `+${t.messages.length - 1}`) : null), actions),
+    // Shown only while the card is folded under another comment on the same passage.
+    h("div", { class: "card-snippet" }, first.text.replace(/\s+/g, " ").trim()),
     t.anchor.quote && resolved ? h("div", { class: "card-quote" }, t.anchor.quote) : null,
     h("div", { class: "msgs" }, t.messages.map((m, i) => messageEl(t, m, i))),
     resolved ? h("div", { class: "resolved-note", html: ICON.check + `<span>Resolved${t.resolvedBy === "ai" ? " by AI" : ""}</span>` }) : null,
@@ -1572,56 +1576,64 @@ function anchorBox(id) {
   return top === Infinity ? null : { top, bottom };
 }
 
+// Where each card wanted to be in the last layout (margin coordinates); a jump to a comment whose
+// text has no mark on screen scrolls there instead.
+let wantOf = new Map();
+
 function layoutCards() {
   const margin = $("margin");
   const sc = $("scroller").getBoundingClientRect();
   const mtop = margin.getBoundingClientRect().top;
   const det = margin.querySelector(".detached");
   const floor = det ? det.offsetHeight + 12 : 0;
+  const els = [...margin.querySelectorAll(":scope > .card")];
+  const activeHere = !!S.active && els.some((c) => c.dataset.id === S.active);
   // Before measuring: with a comment active the others are compact, so they take less room.
-  document.body.classList.toggle("has-active", !!S.active && !!margin.querySelector(`:scope > .card[data-id="${S.active}"]`));
+  document.body.classList.toggle("has-active", activeHere);
   // A card taller than the view scrolls inside itself (the wheel over it moves only the card).
-  for (const c of margin.querySelectorAll(":scope > .card")) c.style.maxHeight = c.dataset.id === S.active ? Math.max(160, sc.height - 24) + "px" : "";
-  const cards = [...margin.querySelectorAll(":scope > .card")].map((c) => {
-    const a = anchorEl(c.dataset.id);
+  for (const c of margin.querySelectorAll(".card")) c.style.maxHeight = c.dataset.id === S.active ? Math.max(160, sc.height - 24) + "px" : "";
+  const cards = els.map((c) => {
+    const b = anchorBox(c.dataset.id);
+    const box = b ? { top: b.top - mtop, bottom: b.bottom - mtop } : null;
     const fallback = c.dataset.id === "draft" ? S.draft?.y ?? 0 : 0;
-    return { c, want: a ? a.getBoundingClientRect().top - mtop - 10 : fallback, h: c.offsetHeight };
+    return { c, id: c.dataset.id, box, want: box ? box.top - 10 : fallback };
   });
-  cards.sort((x, y) => x.want - y.want);
-  const gap = 10;
-  const ai = cards.findIndex((x) => x.c.dataset.id === S.active);
-  const pos = new Array(cards.length);
-  // The active card is centred on the text it points at and kept fully on screen (a pending jump
-  // counts: its scroll is where the view will be). The others stack above and below it, dimmed.
-  if (ai >= 0) {
-    const box = anchorBox(S.active);
-    const shift = S.scrollTarget == null ? 0 : S.scrollTarget - $("scroller").scrollTop;
-    const vt = sc.top - mtop + shift + 12;
-    const vb = vt + sc.height - 24;
-    const h = cards[ai].h;
-    // The card follows the middle of the view while that line is inside the comment's text, and
-    // stops at its first or last line (text split by a page break or a figure counts as one).
-    let p;
-    if (box) {
-      const mid = (vt + vb) / 2;
-      const line = Math.min(Math.max(mid, box.top - mtop), box.bottom - mtop);
-      p = line - h / 2;
-    } else p = cards[ai].want;
-    // Kept fully on screen only while its text is; once the text has scrolled away the card goes with it.
-    const seen = !box || (box.bottom - mtop > vt && box.top - mtop < vb);
-    if (seen) p = h >= vb - vt ? vt : Math.min(Math.max(p, vt), vb - h);
-    pos[ai] = Math.max(floor, p);
-    for (let i = ai + 1; i < cards.length; i++) pos[i] = Math.max(cards[i].want, pos[i - 1] + cards[i - 1].h + gap);
-    for (let i = ai - 1; i >= 0; i--) pos[i] = Math.min(cards[i].want, pos[i + 1] - cards[i].h - gap);
-    if (pos[0] < floor) {
-      pos[0] = floor;
-      for (let i = 1; i < cards.length; i++) pos[i] = Math.max(pos[i], pos[i - 1] + cards[i - 1].h + gap);
-    }
-  } else {
-    for (let i = 0; i < cards.length; i++) pos[i] = Math.max(cards[i].want, i ? pos[i - 1] + cards[i - 1].h + gap : floor);
+  // Text with nothing to sit next to (a PDF line SyncTeX does not know): the card goes where its
+  // neighbours in the source are, so it stays in reading order instead of at the top.
+  const at = (x) => S.live.get(x.id)?.start;
+  const known = cards.filter((x) => x.box && at(x) != null).sort((p, q) => at(p) - at(q));
+  for (const x of cards) {
+    if (x.box || x.id === "draft" || at(x) == null || !known.length) continue;
+    const before = known.filter((k) => at(k) <= at(x)).pop();
+    x.want = before ? before.box.bottom - 10 : known[0].box.top - 10;
   }
+  cards.sort((x, y) => x.want - y.want);
+  wantOf = new Map(cards.map((x) => [x.id, x.want]));
+  // Comments on the same passage fold to a one-line card behind the one shown in full.
+  const { g, mini } = groupCards(cards, S.active, ["draft"]);
+  cards.forEach((x, i) => {
+    x.g = g[i];
+    x.c.classList.toggle("mini", mini.has(x.id));
+  });
+  for (const x of cards) x.h = x.c.offsetHeight;
+  let ai = activeHere ? cards.findIndex((x) => x.id === S.active) : -1;
+  // The active card is centred on the text it points at and kept on screen (a pending jump counts:
+  // its scroll is where the view will be). The others stack above and below it without moving it.
+  // Once its text is scrolled out of view, the cards are laid out as if none were active, so the
+  // part of the document being read has its cards.
+  let activeAt = 0;
+  if (ai >= 0) {
+    const shift = S.scrollTarget == null ? 0 : S.scrollTarget - $("scroller").scrollTop;
+    const top = sc.top - mtop + shift + 12;
+    const view = { top, bottom: top + sc.height - 24 };
+    const box = cards[ai].box;
+    if (!box || (box.bottom > view.top && box.top < view.bottom)) activeAt = activeTop(box, view, cards[ai].h, cards[ai].want);
+    else ai = -1;
+  }
+  const { pos, hidden } = placeCards(cards, { ai, activeAt, floor });
   let bottom = floor;
   cards.forEach((x, i) => {
+    x.c.classList.toggle("off", hidden[i]);
     if (!x.c.dataset.placed) {
       // First placement: no slide from the top of the margin.
       x.c.style.transition = "none";
@@ -1631,7 +1643,7 @@ function layoutCards() {
       x.c.dataset.placed = "1";
     }
     x.c.style.transform = `translateY(${pos[i]}px)`;
-    bottom = Math.max(bottom, pos[i] + x.h);
+    if (!hidden[i]) bottom = Math.max(bottom, pos[i] + x.h);
   });
   margin.style.minHeight = bottom + 40 + "px";
   renderCommentNav();
@@ -1674,8 +1686,12 @@ async function jumpComment(delta) {
   if (S.mode === "pdf") await paintPdf();
   if (S.active !== id) return;
   const sc = $("scroller");
-  const box = sc.getBoundingClientRect();
-  if (!S.live.has(id)) return sc.scrollTo({ top: 0, behavior: "smooth" });
+  if (!S.live.has(id)) {
+    // Text no longer found: its card is in the block at the top of the margin; bring that card in.
+    const c = $("margin").querySelector(`.detached .card[data-id="${id}"]`);
+    const by = c ? c.getBoundingClientRect().top - sc.getBoundingClientRect().top - 12 : -sc.scrollTop;
+    return sc.scrollBy({ top: by, behavior: Math.abs(by) > sc.clientHeight * 1.5 ? "instant" : "smooth" });
+  }
   centerOn(id);
 }
 
@@ -1685,7 +1701,11 @@ let shiftTimer = null;
 function centerOn(id) {
   const sc = $("scroller");
   const box = sc.getBoundingClientRect();
-  const a = anchorBox(id);
+  let a = anchorBox(id);
+  if (!a && wantOf.has(id)) {
+    const y = $("margin").getBoundingClientRect().top + wantOf.get(id) + 10;
+    a = { top: y, bottom: y };
+  }
   if (!a) return;
   const want = (a.top + a.bottom) / 2 - (box.top + box.height / 2);
   const to = Math.min(Math.max(sc.scrollTop + want, 0), Math.max(0, sc.scrollHeight - sc.clientHeight));
@@ -1753,10 +1773,12 @@ document.addEventListener("click", (e) => {
 src.addEventListener("click", () => {
   if (src.selectionStart !== src.selectionEnd) return;
   const p = src.selectionStart;
-  for (const t of visibleThreads()) {
+  // Several comments on this spot: each click moves to the next one, like clicking a highlight.
+  const ids = visibleThreads().filter((t) => {
     const r = S.live.get(t.id);
-    if (r && p >= r.start && p <= r.end && (r.end > r.start || p === r.start)) return setActive(t.id);
-  }
+    return r && p >= r.start && p <= r.end && (r.end > r.start || p === r.start);
+  }).map((t) => t.id);
+  if (ids.length) setActive(ids[(ids.indexOf(S.active) + 1) % ids.length]);
 });
 
 async function reply(t, text) {
@@ -2329,6 +2351,12 @@ function schedulePdfZoom() {
 // also stores the exact rectangles that were selected; those win while the source is unchanged.
 
 let pdfPaint = 0;
+// A page's height in PDF units (the unit SyncTeX boxes use).
+function pageHeight(n) {
+  const el = $("pdfPages").querySelector(`.pdf-page[data-page="${n}"]`);
+  return el ? parseFloat(el.style.height) / Number(el.dataset.scale) : 0;
+}
+
 async function paintPdf() {
   const root = $("pdfPages");
   if (!root.querySelector(".pdf-page")) return;
@@ -2366,6 +2394,7 @@ async function paintPdf() {
         }
       }
     }
+    if (!it.exact) rects = mainCluster(rects, pageHeight);
     return { id: it.id, kind: it.kind, rects, pin: it.start === it.end };
   }));
   markActive();

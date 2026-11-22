@@ -67,3 +67,26 @@ export function pointInSource(text, word, line) {
   const s = lineStart(lines, n);
   return s + ((lines[n - 1] || "").match(/^\s*/)[0].length);
 }
+
+// SyncTeX can place one source line in several spots: a title also feeds the running head on every
+// page, a caption the list of figures, a label the places that cite it. A comment's highlight should
+// be one passage, so the rectangles are split into runs that read on from each other (on one page,
+// or from the foot of a page to the head of the next) and the biggest run is kept (the first, on a
+// tie). pageHeight(page) gives a page's height in the rectangles' units.
+export function mainCluster(rects, pageHeight) {
+  if (rects.length < 2) return rects;
+  const sorted = [...rects].sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x);
+  const runs = [];
+  let run = null;
+  let last = null;
+  for (const r of sorted) {
+    const H = pageHeight(r.page) || 800;
+    const reads = last && (r.page === last.page
+      ? r.y - last.bottom <= H * 0.2
+      : r.page === last.page + 1 && last.bottom >= (pageHeight(last.page) || 800) * 0.6 && r.y <= H * 0.4);
+    if (!reads) runs.push((run = []));
+    run.push(r);
+    last = r.page === last?.page ? { page: r.page, bottom: Math.max(last.bottom, r.y + r.h) } : { page: r.page, bottom: r.y + r.h };
+  }
+  return runs.reduce((a, b) => (b.length > a.length ? b : a));
+}

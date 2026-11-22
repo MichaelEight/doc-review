@@ -81,3 +81,14 @@ test("formatting toggles", () => {
   const x = command("bold", "a word", 2, 6, "tex");
   assert.equal(x.insert, "\\textbf{word}");
 });
+
+test("a rewritten quote is found again between its old neighbours", () => {
+  const text = "Intro sentence stays here. The old claim was wrong and vague. Closing sentence stays too.";
+  const a = makeAnchor(text, text.indexOf("The old"), text.indexOf(" Closing"));
+  const edited = text.replace("The old claim was wrong and vague.", "A new, precise claim.");
+  const r = resolveAnchor(edited, a);
+  assert.equal(edited.slice(r.start, r.end), "A new, precise claim.");
+  assert.equal(r.exact, false);
+  // Only one side left: stays orphaned rather than guess.
+  assert.equal(resolveAnchor(edited.replace("Closing sentence stays too.", "Other end."), a), null);
+});

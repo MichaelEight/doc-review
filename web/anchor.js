@@ -53,6 +53,27 @@ function best(text, anchor, candidates) {
   return top;
 }
 
+// The quoted text was rewritten (typically by the AI acting on the comment), but the text around it
+// survived: the comment moves to whatever now sits between its old neighbours. Both sides must be
+// found, in order and close together, or the comment stays orphaned rather than land somewhere wrong.
+const SIDE = 12;
+function between(text, anchor) {
+  const { quote = "", prefix = "", suffix = "" } = anchor;
+  if (prefix.length < SIDE || suffix.length < SIDE) return null;
+  const p = prefix.slice(-SIDE * 2);
+  const s = suffix.slice(0, SIDE * 2);
+  const reach = Math.max(quote.length * 3, quote.length + 400);
+  let top = null;
+  for (const i of occurrences(text, p)) {
+    const from = i + p.length;
+    const j = text.indexOf(s, from);
+    if (j < 0 || j - from > reach) continue;
+    const dist = anchor.hint == null ? 0 : Math.abs(from - anchor.hint);
+    if (!top || dist < top.dist) top = { start: from, end: j, dist };
+  }
+  return top ? { start: top.start, end: top.end, exact: false } : null;
+}
+
 // Returns { start, end, exact } or null when the anchor can no longer be found (orphaned).
 export function resolveAnchor(text, anchor) {
   if (!anchor) return null;
@@ -60,7 +81,7 @@ export function resolveAnchor(text, anchor) {
   if (quote) {
     const found = best(text, anchor, occurrences(text, quote).map((i) => [i, i + quote.length]));
     if (found) return { start: found.start, end: found.end, exact: true };
-    return null;
+    return between(text, anchor);
   }
   // Point anchor: find the spot between prefix and suffix.
   const both = occurrences(text, prefix + suffix).map((i) => [i + prefix.length, i + prefix.length]);
