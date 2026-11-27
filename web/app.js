@@ -11,7 +11,7 @@ import { COMMANDS, ACTION_LABEL, findCommand, parseCommand } from "./commands.js
 import { renderPdf, pageAt, toPdf, rangeRects, paintMarks, marksAt } from "./pdfview.js";
 import { matchInSource, pointInSource, mainCluster } from "./pdfmatch.js";
 import { BRIEF_PRESETS, briefLabel } from "./briefs.js";
-import { commentOrder, jumpTarget } from "./commentnav.js";
+import { commentOrder, jumpTarget, nextOpen } from "./commentnav.js";
 import { groupCards, placeCards, activeTop } from "./cardlayout.js";
 
 // ---------- basics ----------
@@ -1660,7 +1660,11 @@ function renderCommentNav() {
   const items = S.file && S.mode !== "changes" ? commentOrder(navItems()) : [];
   $("commentNav").classList.toggle("on", items.length > 0);
   const i = items.findIndex((x) => x.id === S.active);
-  $("commentNavCount").textContent = `${i >= 0 ? i + 1 : "–"} / ${items.length}`;
+  const input = $("commentNavInput");
+  input.style.setProperty("--digits", String(items.length).length);
+  input.placeholder = i >= 0 ? String(i + 1) : "–";
+  if (document.activeElement !== input) input.value = i >= 0 ? String(i + 1) : "";
+  $("commentNavTotal").textContent = `/ ${items.length}`;
 }
 
 // The source offset of the first comment at or below the top of the view, whatever the mode.
@@ -1677,8 +1681,13 @@ async function jumpComment(delta) {
   if (!S.file || S.mode === "changes") return;
   const items = navItems();
   const id = jumpTarget(items, S.active, delta, commentViewPos(items));
-  if (!id) return;
+  if (id) await goToComment(id);
+}
+
+// Makes a comment active and brings its text and card into view.
+async function goToComment(id) {
   const t = fileThreads().find((x) => x.id === id);
+  if (!t) return;
   hideChip();
   setActive(id);
   // A resolved comment that "Show resolved" hides has no card or highlight until it is active.
@@ -1791,9 +1800,20 @@ async function reply(t, text) {
 }
 
 async function setThreadStatus(t, status) {
+  // Resolving the comment in focus (or with none in focus) moves on to the next open one.
+  const advance = status === "resolved" && t.file === S.file && (S.active === t.id || !S.active);
+  const next = advance ? nextOpen(fileThreads().map((x) => ({ id: x.id, start: S.live.get(x.id)?.start ?? null, open: x.status !== "resolved" })), t.id) : null;
   try {
     await api("PATCH", `/api/threads/${t.id}`, { status });
     if (status === "resolved" && !S.showResolved && S.active === t.id) S.active = null;
+    if (advance) {
+      // The resolved state shows at once; the refresh that follows only confirms it.
+      t.status = "resolved";
+      t.resolvedBy = "user";
+      if (S.active === t.id) S.active = null;
+      renderView();
+      if (next && S.mode !== "changes") await goToComment(next);
+    }
     scheduleRefresh();
   } catch (err) {
     toast(err.message);
@@ -2961,6 +2981,34 @@ function wirePos() {
   $("pos").addEventListener("mousedown", (e) => e.target !== input && (e.preventDefault(), input.focus()));
 }
 
+// The comment number in the counter takes a number like the page counter: type it, press ↵.
+function wireCommentNavInput() {
+  const input = $("commentNavInput");
+  const items = () => (S.file && S.mode !== "changes" ? commentOrder(navItems()) : []);
+  input.addEventListener("focus", () => requestAnimationFrame(() => input.select()));
+  input.addEventListener("input", () => {
+    const v = input.value.replace(/\D/g, "");
+    if (v !== input.value) input.value = v;
+  });
+  input.addEventListener("keydown", async (e) => {
+    if (e.key === "Escape") return e.preventDefault(), e.stopPropagation(), input.blur();
+    const list = items();
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const cur = Number(input.value || input.placeholder) || 1;
+      input.value = String(Math.max(1, Math.min(list.length, cur + (e.key === "ArrowUp" ? -1 : 1))));
+      return;
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const n = parseInt(input.value, 10);
+    input.blur();
+    if (!Number.isFinite(n) || !list.length) return;
+    await goToComment(list[Math.max(1, Math.min(n, list.length)) - 1].id);
+  });
+  input.addEventListener("blur", () => setTimeout(renderCommentNav, 0));
+}
+
 // ---------- find in file (⌘F) ----------
 // Searches the text as shown in the current view (the rendered page, the source, or the PDF's
 // text layer) and paints matches with the CSS Custom Highlight API, so the DOM is never touched.
@@ -3321,7 +3369,8 @@ function wire() {
   $("prevComment").addEventListener("click", () => jumpComment(-1));
   $("nextComment").addEventListener("click", () => jumpComment(1));
   // Clicking the control leaves focus and any selection where they were.
-  $("commentNav").addEventListener("mousedown", (e) => e.preventDefault());
+  $("commentNav").addEventListener("mousedown", (e) => e.target !== $("commentNavInput") && e.preventDefault());
+  wireCommentNavInput();
   $("briefBtn").addEventListener("click", (e) => {
     e.stopPropagation();
     briefBox.classList.contains("open") ? closeBrief() : openBrief();

@@ -125,7 +125,9 @@
       <button class="icon-btn sm" id="prevComment" title="Previous comment (⌥,)" aria-label="Previous comment">
         <svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>
       </button>
-      <span class="comment-nav-count" id="commentNavCount" aria-live="polite"></span>
+      <span class="comment-nav-count" id="commentNavCount" title="Type a number and press ↵ to go to that comment">
+        <input id="commentNavInput" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="Comment number"><span id="commentNavTotal" aria-live="polite"></span>
+      </span>
       <button class="icon-btn sm" id="nextComment" title="Next comment (⌥.)" aria-label="Next comment">
         <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
       </button>

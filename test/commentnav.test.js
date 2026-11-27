@@ -24,3 +24,12 @@ test("with nothing active the step starts from the view", () => {
   assert.equal(jumpTarget(items, null, -1, 0), "gone");
   assert.equal(jumpTarget([], null, 1), null);
 });
+
+test("resolving moves on to the next comment still open, wrapping round", async () => {
+  const { nextOpen } = await import("../web/commentnav.js");
+  const list = [{ id: "a", start: 10, open: true }, { id: "b", start: 20, open: false }, { id: "c", start: 30, open: true }, { id: "gone", start: null, open: true }];
+  assert.equal(nextOpen(list, "a"), "c");
+  assert.equal(nextOpen(list, "c"), "gone");
+  assert.equal(nextOpen(list, "gone"), "a");
+  assert.equal(nextOpen([{ id: "a", start: 1, open: true }], "a"), null);
+});

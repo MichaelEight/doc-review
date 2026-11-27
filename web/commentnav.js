@@ -16,3 +16,15 @@ export function jumpTarget(items, active, delta, viewPos = 0) {
   if (delta > 0) return (list.find((x) => x.start != null && x.start >= viewPos) ?? list[0]).id;
   return ([...list].reverse().find((x) => x.start != null && x.start < viewPos) ?? list[list.length - 1]).id;
 }
+
+// After resolving `id`: the next comment still open, in document order, wrapping round; null when
+// none is left. items carry { id, start, open }.
+export function nextOpen(items, id) {
+  const list = commentOrder(items);
+  const i = list.findIndex((x) => x.id === id);
+  for (let k = 1; k < list.length; k++) {
+    const x = list[(Math.max(i, 0) + k) % list.length];
+    if (x.open && x.id !== id) return x.id;
+  }
+  return null;
+}
